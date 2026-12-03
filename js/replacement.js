@@ -9,6 +9,25 @@ var ALGOS=[["FIFO","FIFO"],["LRU","LRU"],["MRU","MRU"],["LFU","LFU"],["SC","Seco
 var MAXF=7,MAXLEN=40;
 var R={algo:"FIFO",frames:3,refs:[],steps:[],cur:0,timer:null};
 
+function pickVictim(algo,frames,loadedAt,lastUsed,count,bits,hand){
+  var n=frames.length,i,best=0;
+  if(frames.indexOf(null)>=0||algo==="OPT")return null;
+  if(algo==="FIFO"){for(i=1;i<n;i++)if(loadedAt[i]<loadedAt[best])best=i;return best}
+  if(algo==="LRU"){for(i=1;i<n;i++)if(lastUsed[i]<lastUsed[best])best=i;return best}
+  if(algo==="MRU"){for(i=1;i<n;i++)if(lastUsed[i]>lastUsed[best])best=i;return best}
+  if(algo==="LFU"){for(i=1;i<n;i++)if(count[i]<count[best]||(count[i]===count[best]&&loadedAt[i]<loadedAt[best]))best=i;return best}
+  if(algo==="SC"){
+    var order=frames.map(function(_,idx){return idx}).sort(function(a,b){return loadedAt[a]-loadedAt[b]});
+    for(i=0;i<order.length;i++)if(bits[order[i]]===0)return order[i];
+    return order[0];
+  }
+  if(algo==="CLK"){
+    for(i=0;i<n;i++){var idx=(hand+i)%n;if(bits[idx]===0)return idx}
+    return hand;
+  }
+  return null;
+}
+
 function simulate(algo,refs,n){
   var frames=[],loadedAt=[],lastUsed=[],bits=[],count=[],i,seq=0,hand=0,faults=0,steps=[];
   for(i=0;i<n;i++){frames.push(null);loadedAt.push(0);lastUsed.push(0);bits.push(0);count.push(0)}
@@ -30,7 +49,7 @@ function simulate(algo,refs,n){
       }else if(empty>=0){
         slot=empty;why="Free frame "+(slot+1)+" is available.";
       }else{
-        var best=0,extra="";
+        var best=0;
         if(algo==="FIFO"){for(i=1;i<n;i++)if(loadedAt[i]<loadedAt[best])best=i;why="FIFO evicts the oldest resident page, "+frames[best]+" (frame "+(best+1)+")."}
         else if(algo==="LRU"){for(i=1;i<n;i++)if(lastUsed[i]<lastUsed[best])best=i;why="LRU evicts page "+frames[best]+", last used at reference "+(lastUsed[best]+1)+"."}
         else if(algo==="MRU"){for(i=1;i<n;i++)if(lastUsed[i]>lastUsed[best])best=i;why="MRU evicts page "+frames[best]+", the most recently used (reference "+(lastUsed[best]+1)+")."}
@@ -63,10 +82,12 @@ function simulate(algo,refs,n){
       if(algo==="SC"||algo==="CLK")return "bit "+bits[f];
       var nx=refs.indexOf(pg,t+1);return nx<0?"never again":"next @"+(nx+1);
     });
-    steps.push({ref:p,frames:frames.slice(),bits:bits.slice(),meta:meta,hand:hand,fault:fault,slot:slot,evicted:evicted,why:why,faults:faults});
+    var nextVic=pickVictim(algo,frames,loadedAt,lastUsed,count,bits,hand);
+    steps.push({ref:p,frames:frames.slice(),bits:bits.slice(),meta:meta,hand:hand,fault:fault,slot:slot,evicted:evicted,why:why,faults:faults,nextVictim:nextVic});
   });
   return steps;
 }
+
 function parseRefs(text){
   var parts=text.split(/[\s,;]+/).filter(Boolean);
   if(!parts.length)return {error:"Enter at least one page number."};
@@ -95,23 +116,34 @@ function renderMem(){
   var req=el("div","req");req.appendChild(el("span","","request"));req.appendChild(el("b","",s?String(s.ref):"–"));m.appendChild(req);
   for(var f=0;f<n;f++){
     var v=s?s.frames[f]:null;
+    var isVic=s&&s.nextVictim===f;
     var cls="frame"+(v===null?" empty":"");
     if(s&&s.slot===f)cls+=s.fault?" fault":" hit";
+    else if(isVic)cls+=" victim";
     var b=el("div",cls);
     if(s&&R.algo==="CLK"&&s.hand===f)b.appendChild(el("div","hand","▼ hand"));
     b.appendChild(el("div","k","Frame "+(f+1)));
     b.appendChild(el("div","p",v===null?"·":String(v)));
     b.appendChild(el("div","m",s?s.meta[f]:""));
+    if(isVic)b.appendChild(el("div","victim-tag","next victim"));
     m.appendChild(b);
   }
   if(s&&s.evicted!==null){var e=el("div","evict");e.appendChild(document.createTextNode("evicted "));e.appendChild(el("s","",String(s.evicted)));m.appendChild(e)}
 }
+
 function renderTimeline(){
   var t=$("tl");t.textContent="";
   var n=R.frames,bit=R.algo==="SC"||R.algo==="CLK",shown=R.cur;
   $("bitLegend").classList.toggle("hidden",!bit);
+  function bindJump(td,stepIdx){
+    td.title="Jump to step "+(stepIdx+1);
+    td.addEventListener("click",function(){stopR();goR(stepIdx+1)});
+  }
   var r=el("tr");r.appendChild(el("th","","Reference"));
-  R.steps.forEach(function(s,i){r.appendChild(el("td","ref"+(i===shown-1?" cur":"")+(i>=shown?" future":""),String(s.ref)))});
+  R.steps.forEach(function(s,i){
+    var td=el("td","ref"+(i===shown-1?" cur":"")+(i>=shown?" future":""),String(s.ref));
+    bindJump(td,i);r.appendChild(td);
+  });
   t.appendChild(r);
   for(var f=0;f<n;f++){
     var row=el("tr");row.appendChild(el("th","","Frame "+(f+1)));
@@ -121,16 +153,21 @@ function renderTimeline(){
       if(i===shown-1)cls+=" cur";
       var c=el("td",cls.trim(),i>=shown?"":(v===null?"·":String(v)));
       if(bit&&v!==null&&i<shown)c.appendChild(el("sup","",String(s.bits[f])));
+      bindJump(c,i);
       row.appendChild(c);
     });
     t.appendChild(row);
   }
   var rr=el("tr");rr.appendChild(el("th","","Result"));
-  R.steps.forEach(function(s,i){rr.appendChild(i<shown?el("td","res "+(s.fault?"fault":"hit"),s.fault?"FAULT":"HIT"):el("td","res future",""))});
+  R.steps.forEach(function(s,i){
+    var td=i<shown?el("td","res "+(s.fault?"fault":"hit"),s.fault?"FAULT":"HIT"):el("td","res future","");
+    bindJump(td,i);rr.appendChild(td);
+  });
   t.appendChild(rr);
   var cur=t.querySelector("td.ref.cur"),sc=t.parentNode;
   if(cur){var off=cur.offsetLeft-sc.clientWidth+80;if(off>sc.scrollLeft)sc.scrollLeft=off;if(cur.offsetLeft<sc.scrollLeft+110)sc.scrollLeft=Math.max(0,cur.offsetLeft-110)}
 }
+
 function renderStats(){
   var total=R.steps.length,k=R.cur;
   var faults=k?R.steps[k-1].faults:0,hits=k-faults;
@@ -144,6 +181,7 @@ function renderStats(){
   $("next").disabled=k===total;$("end").disabled=k===total;
   $("play").textContent=R.timer?"Pause":(k===total?"Replay":"Play");
 }
+
 function renderChart(){
   var c=$("chart");c.textContent="";
   var W=680,H=210,L=34,Rr=108,T=12,B=26,pw=W-L-Rr,ph=H-T-B,N=R.refs.length;
@@ -157,7 +195,6 @@ function renderChart(){
   }
   var xs=N<=20?1:N<=30?2:5;
   for(var i=0;i<=N;i+=xs){if(i===0)continue;var t2=svg("text",{x:X(i),y:H-8,"text-anchor":"middle"});t2.textContent=i;c.appendChild(t2)}
-  var xl=svg("text",{x:L+pw/2,y:H-0,"text-anchor":"middle"});xl.textContent="reference #";xl.setAttribute("dy","0");
   function path(s){var d="M"+X(0)+" "+Y(0);s.pts.forEach(function(p,i){d+=" L"+X(i+1)+" "+Y(p)});return d}
   var order=series.filter(function(s){return s.k!==R.algo&&s.k!=="OPT"}).concat(series.filter(function(s){return s.k==="OPT"&&R.algo!=="OPT"}),series.filter(function(s){return s.k===R.algo}));
   order.forEach(function(s){
@@ -168,7 +205,8 @@ function renderChart(){
     var ti=svg("title",{});ti.textContent=algoName(s.k)+": "+s.pts[N-1]+" faults";p.appendChild(ti);
     c.appendChild(p);
     if(sel||opt){
-      var lb=svg("text",{x:X(N)+6,y:Y(s.pts[N-1])+(sel&&R.algo!=="OPT"&&s.pts[N-1]===series.filter(function(q){return q.k==="OPT"})[0].pts[N-1]?-6:3),
+      var optPts=series.filter(function(q){return q.k==="OPT"})[0].pts[N-1];
+      var lb=svg("text",{x:X(N)+6,y:Y(s.pts[N-1])+(sel&&R.algo!=="OPT"&&s.pts[N-1]===optPts?-6:3),
         fill:sel?"var(--accent)":"var(--hit)"});
       lb.style.fill=sel?"var(--accent)":"var(--hit)";lb.textContent=algoName(s.k)+" "+s.pts[N-1];c.appendChild(lb);
     }
@@ -178,27 +216,52 @@ function renderChart(){
     c.appendChild(svg("line",{x1:X(R.cur),x2:X(R.cur),y1:T,y2:T+ph,stroke:"var(--accent)","stroke-width":1,"stroke-dasharray":"2 3"}));
     c.appendChild(svg("circle",{cx:X(R.cur),cy:Y(cs.pts[R.cur-1]),r:5,fill:"var(--accent)",stroke:"var(--surface)","stroke-width":2}));
   }
+  c.onclick=function(ev){
+    var rect=c.getBoundingClientRect();
+    if(!rect.width||!N)return;
+    var sx=(ev.clientX-rect.left)/rect.width*W;
+    var step=Math.round((sx-L)/pw*N);
+    if(step>=0&&step<=N){stopR();goR(step)}
+  };
 }
+
 function renderSweep(){
   var t=$("sweep");t.textContent="";
   var head=el("tr");head.appendChild(el("th","","Algorithm"));
   for(var f=1;f<=MAXF;f++)head.appendChild(el("th","",f+(f===1?" frame":" frames")));
   var thead=el("thead");thead.appendChild(head);t.appendChild(thead);
   var grid=ALGOS.map(function(a){var row=[];for(var f=1;f<=MAXF;f++){var s=simulate(a[0],R.refs,f);row.push(s[s.length-1].faults)}return row});
+  var anomalies=[];
   var tb=el("tbody");
   ALGOS.forEach(function(a,ai){
     var tr=el("tr");tr.appendChild(el("td","",a[1]));
     for(var f=1;f<=MAXF;f++){
-      var v=grid[ai][f-1],cls=[];
+      var v=grid[ai][f-1],cls=["clickable"];
       if(a[0]===R.algo&&f===R.frames)cls.push("sel");
       if(v===Math.min.apply(null,grid.map(function(r){return r[f-1]})))cls.push("best");
-      if(f>1&&v>grid[ai][f-2])cls.push("bad");
-      tr.appendChild(el("td",cls.join(" "),String(v)));
+      if(f>1&&v>grid[ai][f-2]){
+        cls.push("bad");
+        anomalies.push(a[1]+" ("+(f-1)+"→"+f+" frames: "+grid[ai][f-2]+"→"+v+" faults)");
+      }
+      var td=el("td",cls.join(" "),String(v));
+      td.title="Switch to "+a[1]+" with "+f+" frame"+(f===1?"":"s");
+      (function(algoKey,framesCount){
+        td.addEventListener("click",function(){setAlgo(algoKey);setFrames(framesCount)});
+      })(a[0],f);
+      tr.appendChild(td);
     }
     tb.appendChild(tr);
   });
   t.appendChild(tb);
+  var banner=$("belady-banner");
+  if(anomalies.length){
+    banner.classList.remove("hidden");
+    banner.textContent="Belady's anomaly detected on this string: "+anomalies.join(" · ");
+  }else{
+    banner.classList.add("hidden");
+  }
 }
+
 function renderR(){renderMem();renderTimeline();renderStats();renderChart()}
 function runR(keep){
   stopR();
@@ -223,13 +286,14 @@ function stopR(){if(R.timer){clearInterval(R.timer);R.timer=null}}
 function playR(){
   if(R.timer){stopR();renderStats();return}
   if(R.cur===R.steps.length)R.cur=0;
-  var ms=1100-parseInt($("speed").value,10)*100;
+  var ms=MM.speedMs("speed");
   R.timer=setInterval(function(){
     if(R.cur>=R.steps.length){stopR();renderStats();return}
     goR(R.cur+1);if(R.cur>=R.steps.length)stopR();renderStats();
   },ms);
   goR(R.cur+1);
 }
+
 fillSelect($("frames"),1,MAXF,"frame");
 ALGOS.forEach(function(a){
   var b=el("button","",a[1]);b.type="button";b.dataset.a=a[0];b.setAttribute("aria-pressed","false");
@@ -250,10 +314,12 @@ $("rand").addEventListener("click",function(){
 });
 $("belady").addEventListener("click",function(){$("refs").value="1 2 3 4 1 2 5 1 2 3 4 5";setRefs($("refs").value);setFrames(3);setAlgo("FIFO")});
 $("classic").addEventListener("click",function(){$("refs").value="7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1";setRefs($("refs").value)});
+$("loop").addEventListener("click",function(){$("refs").value="1 2 3 4 1 2 3 4 1 2 3 4 1 2 3 4";setRefs($("refs").value);setFrames(3);setAlgo("MRU")});
 
 MM.register("replacement",{
   init:function(){$("frames").value="3";setRefs($("refs").value);setAlgo("FIFO");goR(Math.min(6,R.steps.length))},
   stop:function(){stopR();renderStats()},
-  step:function(d){stopR();goR(R.cur+d)}
+  step:function(d){stopR();goR(R.cur+d)},
+  togglePlay:playR
 });
 })();

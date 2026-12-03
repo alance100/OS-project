@@ -33,7 +33,7 @@ Each simulator is a plain script that registers itself with `MM.register(name, {
 
 ## Keyboard
 
-Left and right arrow keys step backward and forward in the active tab.
+Left and right arrow keys step backward and forward in the active tab, and `Space` toggles Play/Pause.
 
 ## Deploy on GitHub Pages
 
